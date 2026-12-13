@@ -1,0 +1,149 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Helper Functions
+    // -------------------------------------------------------------------------
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isStaff() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/staff/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.isActive == true;
+    }
+
+    function staffRole() {
+      return get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.role;
+    }
+
+    function isSuperAdmin() {
+      return isStaff() && staffRole() == 'super_admin';
+    }
+
+    function hasPermission(perm) {
+      return isStaff() && (
+        staffRole() == 'super_admin' ||
+        perm in get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.permissions
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Public Storefront Collections
+    // -------------------------------------------------------------------------
+    match /products/{productId} {
+      allow read: if resource.data.status == 'active' || isStaff();
+      allow create, update: if hasPermission('products:write');
+      allow delete: if isSuperAdmin();
+    }
+
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow write: if hasPermission('products:write');
+    }
+
+    match /banners/{bannerId} {
+      allow read: if resource.data.isActive == true || isStaff();
+      allow write: if hasPermission('marketing:write');
+    }
+
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5;
+      allow update, delete: if isOwner(resource.data.userId) || hasPermission('products:write');
+    }
+
+    match /newsletter/{docId} {
+      allow create: if request.resource.data.email is string
+        && request.resource.data.email.size() > 3;
+      allow read, update, delete: if isStaff();
+    }
+
+    // -------------------------------------------------------------------------
+    // Public vs Private Settings
+    // -------------------------------------------------------------------------
+    match /settings/{settingId} {
+      // Only non-sensitive public configuration (general, shipping, public meta pixelId)
+      allow read: if true;
+      allow write: if hasPermission('settings:write');
+    }
+
+    match /settingsPrivate/{docId} {
+      // CAPI tokens, courier secrets, etc. - strictly Admin SDK / Cloud Functions only
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // User Profiles & Notifications
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isOwner(userId) || hasPermission('customers:read');
+      allow create: if isOwner(userId)
+        && !('role' in request.resource.data)
+        && !('totalSpent' in request.resource.data)
+        && !('orderCount' in request.resource.data);
+      allow update: if isOwner(userId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'totalSpent', 'orderCount']);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isOwner(resource.data.userId) || isStaff();
+      allow update: if isOwner(resource.data.userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow create, delete: if false; // Server-only
+    }
+
+    // -------------------------------------------------------------------------
+    // Server-Protected Transactional Collections (No Direct Client Writes)
+    // -------------------------------------------------------------------------
+    match /orders/{orderId} {
+      allow read: if (isAuthenticated() && resource.data.userId == request.auth.uid)
+        || hasPermission('orders:read');
+      allow create, update, delete: if false; // Enforced via server transactions & Cloud Functions
+    }
+
+    match /inventory/{inventoryId} {
+      allow read: if isStaff();
+      allow write: if false; // Enforced via server transactions
+    }
+
+    match /inventoryMovements/{movementId} {
+      allow read: if hasPermission('inventory:read');
+      allow write: if false; // Immutable audit trail via server
+    }
+
+    match /coupons/{couponId} {
+      allow read: if isStaff(); // Customers validate via server endpoint
+      allow write: if hasPermission('marketing:write');
+    }
+
+    match /staff/{staffId} {
+      allow read: if isOwner(staffId) || hasPermission('staff:read');
+      allow write: if false; // Managed via Admin SDK / Cloud Functions
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if hasPermission('audit:read');
+      allow write: if false; // Immutable audit log via server
+    }
+
+    match /idempotencyKeys/{keyId} {
+      allow read, write: if false; // Server-only
+    }
+
+    match /rateLimits/{limitId} {
+      allow read, write: if false; // Server-only
+    }
+  }
+}

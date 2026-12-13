@@ -1,0 +1,197 @@
+# Khaas Atelier — Production E-Commerce Platform
+
+A full-stack Next.js (App Router), TypeScript, Tailwind CSS, Firebase, Cloudinary, and Meta Marketing e-commerce platform tailored for Pakistani Cash on Delivery (COD) and nationwide courier logistics.
+
+---
+
+## 1. Architecture Overview
+
+- **Frontend & SSR/API**: Next.js App Router (`src/app/`), TypeScript, Tailwind CSS v4.
+- **Database & Auth**: Firebase Authentication, Cloud Firestore, Firebase Cloud Functions (`functions/`), Firebase Cloud Messaging (`public/firebase-messaging-sw.js`).
+- **Media Optimization**: Cloudinary signed direct uploads (`POST /api/cloudinary/sign`), asset deletion (`POST /api/cloudinary/delete`), and automatic `f_auto,q_auto` responsive transformations (`src/lib/cloudinary.ts`).
+- **Marketing**: Meta Pixel (`src/components/meta/MetaPixel.tsx`), server-side Conversions API (`POST /api/meta/events` & inside `createOrderTransaction`) with `event_id` deduplication, and live XML Catalog Feed (`GET /api/meta/catalog-feed`).
+- **Pakistani Shipping & Couriers**: Extensible adapter architecture for **TCS**, **Leopards**, **M&P**, **Trax**, and **Self Delivery** (`src/lib/shipping/couriers.ts`) with city-based rates and free-shipping thresholds.
+- **Hosting**: Netlify (`netlify.toml` + `@netlify/plugin-nextjs`).
+
+---
+
+## 2. Database Structure (Firestore Collections)
+
+| Collection | Purpose | Access Rules |
+|---|---|---|
+| `products` | Catalog items, prices, discounted prices, variants, Cloudinary images, stock totals | Public read (`status == 'active'`); Staff write |
+| `categories` | Product categories & subcategories | Public read; Staff write |
+| `orders` | COD orders, server-computed totals, status history, courier tracking | Owner/Staff read; **Server-only write** (transactional) |
+| `inventory` | Per-SKU stock and low-stock thresholds | Staff read; **Server-only write** |
+| `inventoryMovements` | Immutable stock-in, stock-out, reservation, and release audit trail | Staff read; **Server-only write** |
+| `coupons` | Promo codes, percentage/fixed rules, limits | Staff read/write; Validated via `/api/coupons/validate` |
+| `users` | Customer profiles, saved addresses, FCM tokens, spending metrics | Owner read/write (restricted fields); Staff read |
+| `reviews` | Product ratings and verified-buyer reviews | Public read; Authenticated create |
+| `notifications` | In-app & FCM notification history | Owner read; **Server-only create** |
+| `banners` | Homepage Hero & Promo banners | Public read (`isActive == true`); Staff write |
+| `settings` | Public store, shipping, and Meta Pixel ID settings | Public read; Staff write |
+| `settingsPrivate` | Meta CAPI access token and private credentials | **Admin SDK / Cloud Functions only** (`allow read, write: if false`) |
+| `staff` | Staff UIDs, roles (`super_admin`, `manager`, `order_staff`, `inventory_staff`), permissions | Staff read; **Server-only write** |
+| `auditLogs` | Immutable admin action audit log | Staff (`audit:read`); **Server-only write** |
+| `idempotencyKeys` | Prevents duplicate order submissions | **Server-only** |
+| `rateLimits` | Sliding-window rate limit buckets | **Server-only** |
+| `newsletter` | Subscriber emails | Public create; Staff read |
+
+---
+
+## 3. Environment Setup
+
+Copy `.env.example` to `.env.local`:
+
+```bash
+cp .env.example .env.local
+```
+
+### A. Firebase Setup
+1. Create a project in [Firebase Console](https://console.firebase.google.com/).
+2. Enable **Authentication** → **Email/Password** provider.
+3. Create a **Cloud Firestore** database.
+4. Generate a Web App config and fill `NEXT_PUBLIC_FIREBASE_*` variables.
+5. Enable **Cloud Messaging** → Web Push certificates → copy key to `NEXT_PUBLIC_FIREBASE_VAPID_KEY`.
+6. Generate a Service Account key (**Project Settings → Service Accounts → Generate new private key**) and populate `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` (or `FIREBASE_SERVICE_ACCOUNT_KEY_JSON`).
+7. Deploy Firestore rules, indexes, and Cloud Functions:
+   ```bash
+   npm install -g firebase-tools
+   firebase login
+   firebase use --add
+   firebase deploy --only firestore:rules,firestore:indexes
+   cd functions && npm install && npm run build && cd ..
+   firebase deploy --only functions
+   ```
+8. *(Development Only)* Seed sample products, categories, coupons, and banners:
+   ```bash
+   npm run seed
+   ```
+9. **First Admin Setup**: Register an account on `/auth/register`, then visit `/admin` and click **Initialize Super Admin** (only allowed when the `staff` collection is empty).
+
+### B. Cloudinary Setup
+1. Create an account at [Cloudinary](https://cloudinary.com/).
+2. Copy **Cloud Name**, **API Key**, and **API Secret** from the Cloudinary Dashboard into `.env.local`:
+   - `NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME`
+   - `CLOUDINARY_API_KEY`
+   - `CLOUDINARY_API_SECRET`
+3. Keep `CLOUDINARY_API_SECRET` strictly server-side; all admin uploads use signed parameters generated by `POST /api/cloudinary/sign`.
+
+### C. Meta Pixel, Conversions API & Catalog Setup
+1. In **Meta Events Manager**, create a Pixel and copy its ID to `NEXT_PUBLIC_META_PIXEL_ID` (or set it in **Admin → Marketing & Meta**).
+2. Generate a **Conversions API System User Access Token** and set `META_CONVERSIONS_API_TOKEN` in `.env.local` (or enter it in **Admin → Marketing & Meta**, which stores it in `settingsPrivate/meta`).
+3. Verify deduplication using **Test Event Code** (`META_TEST_EVENT_CODE`) in Events Manager → **Test Events**.
+4. In **Meta Commerce Manager → Catalog → Data Sources → Scheduled Feed**, add:
+   `https://your-domain.com/api/meta/catalog-feed`
+
+### D. Courier API Credentials (Optional)
+Manual consignment creation and tracking number entry work out of the box for **TCS**, **Leopards**, **M&P**, and **Trax**. To enable direct API booking when you have live merchant accounts, populate `TCS_API_KEY`, `TCS_ACCOUNT_NUMBER`, `LEOPARDS_API_KEY`, `LEOPARDS_API_PASSWORD`, `MP_API_KEY`, or `TRAX_API_KEY` and wire the live HTTP call in `src/lib/shipping/couriers.ts`.
+
+---
+
+## 4. Netlify Deployment
+1. Push the repository to GitHub/GitLab.
+2. Import the project in **Netlify** (`netlify.toml` is preconfigured with `@netlify/plugin-nextjs`).
+3. Add all environment variables from `.env.example` in **Site Configuration → Environment Variables**.
+4. Deploy. Update `NEXT_PUBLIC_SITE_URL` to your production `https://` domain and add that domain to **Firebase Auth → Authorized Domains**.
+
+---
+
+## 5. Development & Testing Commands
+
+```bash
+npm run dev        # Start local Next.js dev server
+npm run typecheck  # Run strict TypeScript check (tsc --noEmit)
+npm test           # Run automated backend/domain test suite (node --experimental-strip-types --test)
+npm run build      # Build production Next.js bundle
+```
+
+---
+
+## 6. Complete Project Map & Implemented Changes (For AI Models & Developers)
+
+This repository was initialized from scratch as a full-stack e-commerce platform. Below is the complete inventory of implemented files, routes, invariants, and design decisions.
+
+### A. Core Configuration & Infrastructure
+- `package.json`: Next.js 15, React 19, TypeScript, Tailwind CSS v4, `firebase`, `firebase-admin`, `cloudinary`, `lucide-react`, `zod`, `@netlify/plugin-nextjs`.
+- `tsconfig.json`: Strict TypeScript with `@/* -> ./src/*` path alias and `allowImportingTsExtensions: true` (enables Node `--experimental-strip-types` test runner to share `.ts` modules directly).
+- `next.config.ts`: Allows `res.cloudinary.com` and `images.unsplash.com` remote images and sets security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`).
+- `netlify.toml`, `firebase.json`, `firestore.rules`, `firestore.indexes.json`, `.env.example`: Hosting, Firebase rules, composite indexes, and environment variable template.
+- `public/firebase-messaging-sw.js`: FCM service worker for background push notifications and notification click routing.
+
+### B. Domain Types & Shared Libraries (`src/types/`, `src/lib/`)
+- `src/types/index.ts`: All domain types (`Product`, `ProductVariant`, `Category`, `Order`, `OrderStatus`, `InventoryRecord`, `InventoryMovement`, `Coupon`, `Review`, `Banner`, `UserProfile`, `StaffMember`, `StaffRole`, `ROLE_PERMISSIONS`, `AuditLog`, `NotificationItem`, `ShippingSettings`, `MetaPublicSettings`).
+- `src/lib/constants.ts`: `PAKISTANI_CITIES`, `DEFAULT_GENERAL_SETTINGS`, `DEFAULT_SHIPPING_SETTINGS`, `formatPKR()`, `slugify()`, `isValidPakistaniPhone()`.
+- `src/lib/pricing.ts`: Pure functions `calculateSubtotal`, `validateCouponForSubtotal`, `calculateShippingFee`, and `calculateOrderTotals` (shared between checkout UI preview, server order creation, and unit tests).
+- `src/lib/cloudinary.ts`: Client-safe `getOptimizedImageUrl` (`f_auto,q_auto`) and `getThumbnailUrl`.
+- `src/lib/shipping/couriers.ts`: Extensible `CourierAdapter` pattern for `TCS`, `Leopards`, `M&P`, `Trax`, and `Self Delivery` (manual consignment booking + tracking URLs implemented; live API hooks ready for merchant credentials).
+- `src/lib/meta/client-events.ts` & `src/lib/meta/events.ts`: `generateMetaEventId`, SHA-256 PII normalization (`normalizeAndHashPii`, `normalizePhoneForMeta`), `buildMetaCapiPayload`, `sendMetaCapiEvent`, and `buildMetaCatalogXml`.
+
+### C. Server-Side Firebase, Auth & Business Logic (`src/lib/firebase/`, `src/lib/server/`)
+- `src/lib/firebase/client.ts` & `src/lib/firebase/admin.ts`: Client & Admin SDK singletons with graceful unconfigured-env detection (`isFirebaseClientConfigured()`, `isFirebaseAdminConfigured()`).
+- `src/lib/server/auth.ts`: Bearer token verification via `getAdminAuth().verifyIdToken()` and `staff` collection RBAC enforcement (`requireAuthenticatedUser`, `requireStaffPermission`).
+- `src/lib/server/orders.ts`:
+  - `createOrderTransaction`: Runs inside a Firestore transaction — checks `idempotencyKeys`, loads authoritative product/variant prices & shipping rules, validates stock, deducts variant stock, increments `salesCount` & `coupons.usedCount`, writes `inventory` + `inventoryMovements` + `orders`, updates `users.totalSpent`/`orderCount`, and dispatches server-side Meta `Purchase` CAPI + user notification.
+  - `updateOrderStatusTransaction`: Updates status & `statusHistory`, books/records courier tracking, and atomically restores variant stock (writing `release` movement records) when transitioning into `Cancelled`, `Returned`, or `Refunded`.
+- `src/lib/server/inventory.ts`: `adjustInventoryStock` transactional stock-in/stock-out/exact adjustment with mandatory reason and immutable `inventoryMovements` + `auditLogs` entries.
+- `src/lib/server/cloudinary.ts`: `createSignedUploadParams` (SHA-256 signature) and `deleteCloudinaryAsset`.
+- `src/lib/server/catalog.ts`, `src/lib/server/audit.ts`, `src/lib/server/notifications.ts`, `src/lib/server/rate-limit.ts`: Storefront SSR loaders, audit logging, FCM + in-app notifications, and Firestore-backed rate limiter.
+
+### D. API Routes (`src/app/api/`)
+- `GET /api/health`: Integration readiness check (no secrets exposed).
+- `POST /api/cloudinary/sign` & `POST /api/cloudinary/delete`: Staff-only (`products:write` or `marketing:write`).
+- `POST /api/coupons/validate`: Rate-limited coupon validation against subtotal.
+- `GET /api/orders` & `POST /api/orders`: Customer/admin order listing and transactional COD checkout.
+- `GET /api/orders/[id]` & `PATCH /api/orders/[id]`: Order detail, customer cancellation request (`Pending`/`Confirmed`), and staff fulfillment/courier updates.
+- `POST /api/orders/track`: Public order tracking requiring both `orderNumber` and matching `phone` tail.
+- `POST /api/meta/events` & `GET /api/meta/catalog-feed`: Browser-to-CAPI event relay (excludes `Purchase`) and live XML product catalog feed.
+- `POST /api/reviews`, `GET/PATCH /api/account/profile`, `POST /api/newsletter`: Reviews with verified-purchase check, customer profile/addresses/FCM token registration, and newsletter signup.
+- Admin endpoints: `/api/admin/overview`, `/api/admin/products`, `/api/admin/products/[id]`, `/api/admin/categories`, `/api/admin/inventory`, `/api/admin/coupons`, `/api/admin/banners`, `/api/admin/customers`, `/api/admin/settings`, `/api/admin/staff` (includes one-time `bootstrap_super_admin` when `staff` collection is empty).
+
+### E. Frontend Pages & Components (`src/app/`, `src/components/`)
+- **Providers & Global UI**: `src/app/globals.css` (uses system sans/serif font stacks in CSS variables so builds do not depend on `fonts.googleapis.com`), `src/app/layout.tsx`, `src/components/providers/AppProviders.tsx` (Auth, persistent `localStorage` Cart, Toasts, Tracking Consent Banner), `src/components/meta/MetaPixel.tsx`.
+- **Storefront**: `/` (`src/app/page.tsx`), `/shop` (`ShopClient.tsx`), `/products/[slug]` (`ProductDetailClient.tsx` + JSON-LD `Product` schema), `/cart`, `/checkout`, `/orders/success/[id]`, `/track-order` (`OrderTimeline.tsx`), `/auth/login`, `/auth/register`, `/auth/forgot-password`, `/account`, `/account/orders/[id]`, `/policies/[slug]`, `/sitemap.xml`, `/robots.txt`.
+- **Admin Console (`/admin`)**: `AdminShell.tsx` (RBAC gate), `/admin` (KPIs + period-filtered SVG revenue chart), `/admin/products` (`CloudinaryUploader.tsx` + variants + categories), `/admin/orders` (filters, printable invoice, CSV export, courier tracking), `/admin/inventory`, `/admin/customers`, `/admin/marketing` (coupons, banners, Meta Pixel/CAPI/Catalog settings), `/admin/settings` (general, Pakistani city shipping rules, staff RBAC, audit logs).
+
+### F. Cloud Functions, Seed & Tests
+- `functions/src/index.ts`: Firebase Cloud Functions v2 (`generateCloudinaryUploadSignature`, `setStaffRole`, `onOrderCreated`, `onOrderStatusUpdated`). *Note: `functions/` has its own `package.json` and requires `cd functions && npm install && npm run build` before deploying.*
+- `scripts/seed.ts`: Development seed script (`npm run seed`).
+- `tests/`: `pricing-and-coupons.test.ts`, `meta-and-couriers.test.ts`, `rbac-and-cloudinary.test.ts` (10 unit tests covering pricing, coupons, shipping, Meta CAPI/Catalog, couriers, RBAC, and Cloudinary transforms).
+
+### G. Key Architectural Invariants
+1. **No client trust**: Order totals, discounts, shipping fees, stock deductions, and permissions are always computed/verified server-side.
+2. **Idempotency**: Checkout generates a per-session `idempotencyKey` checked inside `createOrderTransaction`.
+3. **Meta Deduplication**: Client Pixel and server CAPI share the same `event_id`; `Purchase` CAPI is triggered strictly server-side after order creation.
+4. **Secret Isolation**: `settingsPrivate/meta` (`allow read, write: if false`) and env vars hold sensitive tokens (`META_CONVERSIONS_API_TOKEN`, `CLOUDINARY_API_SECRET`, Firebase Admin private key).
+
+---
+
+## 7. Future Roadmap & What Should Be Done Next
+
+For any engineer or AI model continuing work on this codebase, here are the prioritized next steps:
+
+1. **Provision Live Credentials & Deploy Firebase Infrastructure**
+   - Fill `.env.local` (and Netlify environment variables) with Firebase Web + Admin Service Account credentials, Cloudinary keys, and Meta Pixel / CAPI tokens.
+   - Deploy rules and indexes: `firebase deploy --only firestore:rules,firestore:indexes`.
+   - Install and deploy Cloud Functions: `cd functions && npm install && npm run build && firebase deploy --only functions`.
+   - Register the first account at `/auth/register` and initialize **Super Admin** on `/admin`.
+
+2. **Wire Live Pakistani Courier APIs**
+   - `src/lib/shipping/couriers.ts` currently supports manual consignment booking and tracking URLs for **TCS**, **Leopards**, **M&P**, and **Trax**.
+   - Once merchant API credentials and endpoint docs are available, implement the live HTTP booking calls inside each adapter's `bookShipment()` and add a webhook/cron handler to auto-sync shipment status updates (`In Transit`, `Out for delivery`, `Delivered`, `Returned`).
+
+3. **Integrate Online Payment Gateways**
+   - `Order.paymentMethod` is currently `"cod"` (do not fake online payments).
+   - Add Pakistani payment providers (**JazzCash**, **Easypaisa**, **PayFast**, **Safepay**, or **Stripe**) with a dedicated `/api/payments/intent` and `/api/payments/webhook` flow that verifies cryptographic webhook signatures before marking `paymentStatus: "paid"` and confirming orders.
+
+4. **Scheduled Maintenance & Notifications**
+   - Add a scheduled Cloud Function to purge expired `idempotencyKeys` and `rateLimits` documents (e.g., older than 7 days).
+   - Optionally connect **WhatsApp Business API** or transactional email (Resend / Postmark) inside `onOrderCreated` and `onOrderStatusUpdated` for order confirmations and dispatch alerts.
+
+5. **Firebase Emulator & E2E Testing**
+   - Add **Firebase Emulator Suite** integration tests verifying concurrent checkout transactions (race conditions on last-in-stock variants) and Firestore security rules.
+   - Add **Playwright** E2E tests covering storefront filtering, cart persistence, COD checkout, customer order tracking, and admin order fulfillment.
+
+6. **Catalog & Marketing Enhancements**
+   - Configure Meta Commerce Manager to poll `/api/meta/catalog-feed` on a daily schedule and verify Pixel + CAPI deduplication using `META_TEST_EVENT_CODE`.
+   - If Meta campaign management is needed later, integrate the Meta Marketing API with appropriate OAuth permissions (not currently claimed or implemented).
